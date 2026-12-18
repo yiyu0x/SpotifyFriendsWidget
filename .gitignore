@@ -1,0 +1,22 @@
+# Built macOS app bundle & temporary icon assets
+*.app/
+AppIcon.iconset/
+
+# Local config / credentials (never commit)
+config.json
+.env
+*.pem
+*.key
+
+# macOS & editor files
+.DS_Store
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Build & runtime logs
+*.log
+derivedData/
+build/

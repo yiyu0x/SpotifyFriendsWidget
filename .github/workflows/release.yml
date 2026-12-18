@@ -1,0 +1,54 @@
+name: Release macOS App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Pillow (for optional icon generation)
+        run: |
+          if [ ! -f "Assets/AppIcon.icns" ]; then
+            python3 -m pip install --quiet pillow || true
+          fi
+
+      - name: Build app
+        run: |
+          chmod +x build.sh
+          ./build.sh
+
+      - name: Package zip
+        run: |
+          ditto -c -k --keepParent SpotifyFriendsWidget.app SpotifyFriendsWidget-macOS.zip
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SpotifyFriendsWidget-macOS
+          path: SpotifyFriendsWidget-macOS.zip
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: SpotifyFriendsWidget-macOS.zip
+          generate_release_notes: true
+          body: |
+            ### Installation
+            1. Download `SpotifyFriendsWidget-macOS.zip` and unzip it.
+            2. Drag `SpotifyFriendsWidget.app` into `/Applications/`.
+            3. Because this build uses ad-hoc signing (not notarized with an Apple Developer ID), macOS may block it on first launch. Run this once in Terminal to remove the quarantine flag:
+               ```bash
+               xattr -dr com.apple.quarantine /Applications/SpotifyFriendsWidget.app
+               ```
+            4. Open `SpotifyFriendsWidget.app`, click the gear icon (Settings), and press **Sign in with Spotify**.
