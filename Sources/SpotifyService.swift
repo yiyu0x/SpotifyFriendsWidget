@@ -18,6 +18,7 @@ final class SpotifyFriendsStore: ObservableObject {
     private var cachedSecretFetchedAt: Date?
     private var profileCache: [String: (name: String, avatarURL: String?)] = [:]
     private var trackCache: [String: (name: String, artist: String, album: String, imageURL: String?)] = [:]
+    private var contextCache: [String: String] = [:]
     private var timer: Timer?
     private var nowPlayingTimer: Timer?
 
@@ -119,6 +120,29 @@ final class SpotifyFriendsStore: ObservableObject {
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
             Task { await self?.refreshLocalNowPlaying() }
+        }
+    }
+
+    func playTrackOnSpotify(uri: String) {
+        guard !uri.isEmpty else { return }
+        if uri.hasPrefix("spotify:track:") {
+            let escaped = uri.replacingOccurrences(of: "\"", with: "\\\"")
+            Task.detached(priority: .userInitiated) {
+                if !Self.isSpotifyAppRunning() {
+                    let openProc = Process()
+                    openProc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+                    openProc.arguments = ["-a", "Spotify"]
+                    try? openProc.run()
+                    openProc.waitUntilExit()
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                }
+                _ = Self.runOsascript("tell application \"Spotify\" to play track \"\(escaped)\"")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                Task { await self?.refreshLocalNowPlaying() }
+            }
+        } else if let url = URL(string: uri) {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -376,7 +400,9 @@ final class SpotifyFriendsStore: ObservableObject {
                 artistName: entry.track.artist?.name ?? "未知演出者",
                 albumName: entry.track.album?.name ?? "",
                 albumImageURL: entry.track.imageUrl,
-                timestampMs: entry.timestamp
+                timestampMs: entry.timestamp,
+                contextName: entry.track.context?.name ?? "",
+                contextURI: entry.track.context?.uri
             )
         }
     }
@@ -423,6 +449,11 @@ final class SpotifyFriendsStore: ObservableObject {
 
             let trackId = trackURI.replacingOccurrences(of: "spotify:track:", with: "")
             let trackInfo = await fetchTrackInfo(trackId: trackId, accessToken: accessToken)
+            let contextName = await fetchContextName(
+                contextURI: activity.contextUri,
+                trackInfo: trackInfo,
+                accessToken: accessToken
+            )
 
             let tsMs = Self.parseISO8601Ms(activity.timestamp) ?? Int64(Date().timeIntervalSince1970 * 1000)
 
@@ -438,11 +469,77 @@ final class SpotifyFriendsStore: ObservableObject {
                     albumName: trackInfo.album,
                     albumImageURL: trackInfo.imageURL,
                     timestampMs: tsMs,
-                    isPlayingOverride: activity.isPlaying
+                    isPlayingOverride: activity.isPlaying,
+                    contextName: contextName,
+                    contextURI: activity.contextUri
                 )
             )
         }
         return results
+    }
+
+    private func fetchContextName(
+        contextURI: String?,
+        trackInfo: (name: String, artist: String, album: String, imageURL: String?),
+        accessToken: String
+    ) async -> String {
+        guard let uri = contextURI, !uri.isEmpty else { return "" }
+        if let cached = contextCache[uri] { return cached }
+
+        if uri.hasPrefix("spotify:album:") {
+            if !trackInfo.album.isEmpty {
+                contextCache[uri] = trackInfo.album
+                return trackInfo.album
+            }
+        } else if uri.hasPrefix("spotify:artist:") {
+            if !trackInfo.artist.isEmpty {
+                contextCache[uri] = trackInfo.artist
+                return trackInfo.artist
+            }
+        } else if uri.hasPrefix("spotify:playlist:") {
+            let playlistId = String(uri.dropFirst("spotify:playlist:".count))
+            var apiComps = URLComponents()
+            apiComps.scheme = "https"
+            apiComps.host = "api.spotify.com"
+            apiComps.path = "/v1/playlists/\(playlistId)"
+            apiComps.queryItems = [URLQueryItem(name: "fields", value: "name")]
+            if let apiURL = apiComps.url {
+                var req = URLRequest(url: apiURL)
+                req.setValue("Bearer \(accessToken)", forHTTPHeaderField: "Authorization")
+                req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+                req.setValue("application/json", forHTTPHeaderField: "Accept")
+                req.timeoutInterval = 10
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                    struct PlaylistNameResponse: Decodable { let name: String? }
+                    if let p = try? JSONDecoder().decode(PlaylistNameResponse.self, from: data),
+                       let name = p.name, !name.isEmpty {
+                        contextCache[uri] = name
+                        return name
+                    }
+                }
+            }
+            var oeComps = URLComponents()
+            oeComps.scheme = "https"
+            oeComps.host = "open.spotify.com"
+            oeComps.path = "/oembed"
+            oeComps.queryItems = [URLQueryItem(name: "url", value: uri)]
+            if let url = oeComps.url {
+                var req = URLRequest(url: url)
+                req.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+                req.timeoutInterval = 10
+                if let (data, resp) = try? await URLSession.shared.data(for: req),
+                   let http = resp as? HTTPURLResponse, http.statusCode == 200 {
+                    struct OEmbedResponse: Decodable { let title: String? }
+                    if let oe = try? JSONDecoder().decode(OEmbedResponse.self, from: data),
+                       let title = oe.title, !title.isEmpty {
+                        contextCache[uri] = title
+                        return title
+                    }
+                }
+            }
+        }
+        return ""
     }
 
     private func fetchUserProfile(userId: String, accessToken: String) async -> (name: String, avatarURL: String?) {
@@ -516,6 +613,12 @@ final class SpotifyFriendsStore: ObservableObject {
             return cached
         }
 
+        // Secondary: parse public Spotify track page OpenGraph metadata (artist · album · Song · year)
+        if let ogInfo = await fetchTrackOpenGraph(trackId: trackId) {
+            trackCache[trackId] = ogInfo
+            return ogInfo
+        }
+
         // Fallback: oEmbed (provides title and thumbnail without artist/album)
         var comps = URLComponents()
         comps.scheme = "https"
@@ -541,6 +644,61 @@ final class SpotifyFriendsStore: ObservableObject {
             }
         }
         return (name: "Spotify 歌曲", artist: "", album: "", imageURL: nil)
+    }
+
+    private func fetchTrackOpenGraph(trackId: String) async -> (name: String, artist: String, album: String, imageURL: String?)? {
+        guard !trackId.isEmpty else { return nil }
+        var comps = URLComponents()
+        comps.scheme = "https"
+        comps.host = "open.spotify.com"
+        comps.path = "/track/\(trackId)"
+        guard let url = comps.url else { return nil }
+
+        var req = URLRequest(url: url)
+        // Minimal UA makes Spotify return SSR HTML containing og:title / og:description / og:image
+        req.setValue("curl/8.4.0", forHTTPHeaderField: "User-Agent")
+        req.timeoutInterval = 10
+        guard let (data, resp) = try? await URLSession.shared.data(for: req),
+              let http = resp as? HTTPURLResponse, http.statusCode == 200,
+              let html = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+
+        guard let title = Self.extractMetaContent(in: html, property: "og:title"), !title.isEmpty else {
+            return nil
+        }
+        let imageURL = Self.extractMetaContent(in: html, property: "og:image")
+        var artist = ""
+        var album = ""
+        if let desc = Self.extractMetaContent(in: html, property: "og:description") {
+            let parts = desc.components(separatedBy: " · ").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            if parts.count >= 1 { artist = parts[0] }
+            if parts.count >= 2 { album = parts[1] }
+        }
+        return (name: title, artist: artist, album: album, imageURL: imageURL)
+    }
+
+    private static func extractMetaContent(in html: String, property: String) -> String? {
+        let escaped = NSRegularExpression.escapedPattern(for: property)
+        let patterns = [
+            "<meta[^>]*property=\"\(escaped)\"[^>]*content=\"([^\"]+)\"",
+            "<meta[^>]*content=\"([^\"]+)\"[^>]*property=\"\(escaped)\""
+        ]
+        let range = NSRange(location: 0, length: html.utf16.count)
+        for pattern in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+               let match = regex.firstMatch(in: html, options: [], range: range),
+               let contentRange = Range(match.range(at: 1), in: html) {
+                return String(html[contentRange])
+                    .replacingOccurrences(of: "&amp;", with: "&")
+                    .replacingOccurrences(of: "&quot;", with: "\"")
+                    .replacingOccurrences(of: "&#39;", with: "'")
+                    .replacingOccurrences(of: "&#x27;", with: "'")
+                    .replacingOccurrences(of: "&lt;", with: "<")
+                    .replacingOccurrences(of: "&gt;", with: ">")
+            }
+        }
+        return nil
     }
 
     private static func parseISO8601Ms(_ raw: String?) -> Int64? {

@@ -2,6 +2,7 @@ import Cocoa
 import SwiftUI
 import Combine
 import CoreImage
+import UserNotifications
 
 final class DraggableWidgetPanel: NSPanel {
     override var canBecomeKey: Bool { true }
@@ -9,11 +10,12 @@ final class DraggableWidgetPanel: NSPanel {
 }
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     private var widgetPanel: DraggableWidgetPanel!
     private var settingsWindow: NSWindow?
     private var loginController: SpotifyLoginWindowController?
     private var statusItem: NSStatusItem!
+    private var statusPopover: NSPopover!
     private let store = SpotifyFriendsStore()
     private let updateChecker = UpdateChecker()
     private var cancellables = Set<AnyCancellable>()
@@ -25,6 +27,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var lastCompanionSignature: String?
     private var lastCompanionImage: NSImage?
     private var statusFadeTask: Task<Void, Never>?
+    private var lastFavoriteState: (userURI: String, isPlaying: Bool)?
 
     private let positionKeyX = "widgetOriginX"
     private let positionKeyY = "widgetOriginY"
@@ -35,6 +38,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         lastFavoriteOnlyMode = store.config.favoriteOnlyMode
+        UNUserNotificationCenter.current().delegate = self
+        if store.config.notifyOnFavoriteStart {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
         setupMainMenu()
         applyAppearance(store.config.appearance)
         setupWidgetPanel()
@@ -52,14 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.applyAppearance(config.appearance)
                 self.updatePanelHeightForMode(config: config)
                 self.updateStatusBarCompanion()
-                self.rebuildStatusMenu()
-            }
-            .store(in: &cancellables)
-
-        Publishers.CombineLatest(updateChecker.$availableUpdate, updateChecker.$isUpdating)
-            .receive(on: RunLoop.main)
-            .sink { [weak self] _, _ in
-                self?.rebuildStatusMenu()
+                self.checkFavoriteStartNotification(config: config)
             }
             .store(in: &cancellables)
     }
@@ -223,8 +223,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        let popover = NSPopover()
+        popover.behavior = .transient
+        popover.animates = true
+        let hostingController = NSHostingController(
+            rootView: CompanionPopoverView(
+                store: store,
+                updateChecker: updateChecker,
+                onToggleWidget: { [weak self] in self?.toggleWidgetVisibility() },
+                onRefresh: { [weak self] in self?.refreshNow() },
+                onTogglePin: { [weak self] in self?.toggleAlwaysOnTop() },
+                onOpenSettings: { [weak self] in self?.openSettings() },
+                onCheckUpdates: { [weak self] in self?.checkForUpdatesManually() },
+                onInstallUpdate: { [weak self] in self?.installAvailableUpdate() },
+                onQuit: { [weak self] in self?.quitApp() },
+                onClosePopover: { [weak self] in self?.statusPopover?.performClose(nil) }
+            )
+        )
+        hostingController.sizingOptions = .preferredContentSize
+        popover.contentViewController = hostingController
+        self.statusPopover = popover
+
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(toggleStatusPopover(_:))
+        }
         updateStatusBarCompanion()
-        rebuildStatusMenu()
+    }
+
+    @objc private func toggleStatusPopover(_ sender: Any?) {
+        guard let button = statusItem?.button, let popover = statusPopover else { return }
+        if popover.isShown {
+            popover.performClose(sender)
+        } else {
+            popover.appearance = NSApp.appearance
+            if let vc = popover.contentViewController {
+                vc.view.layoutSubtreeIfNeeded()
+                let size = vc.view.fittingSize
+                if size.width > 0 && size.height > 0 {
+                    popover.contentSize = size
+                }
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+            popover.contentViewController?.view.window?.makeKey()
+        }
     }
 
     private func updateStatusBarCompanion() {
@@ -465,86 +508,61 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return result
     }
 
-    private func rebuildStatusMenu() {
-        let isEN = store.config.language == .en
-        let menu = NSMenu()
-
-        if let friend = store.favoriteFriend {
-            let status = friend.lastPlayedStatusText(language: store.config.language, now: store.lastUpdated ?? Date())
-            let header = NSMenuItem(title: "♥ \(friend.userName) · \(status)", action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            menu.addItem(header)
-
-            let trackItem = NSMenuItem(
-                title: "   ♫ \(friend.trackName)",
-                action: #selector(openFavoriteTrack),
-                keyEquivalent: ""
-            )
-            trackItem.target = self
-            menu.addItem(trackItem)
-
-            if !friend.artistName.isEmpty {
-                let artistItem = NSMenuItem(
-                    title: "   \(isEN ? "Artist" : "歌手")：\(friend.artistName)",
-                    action: nil,
-                    keyEquivalent: ""
-                )
-                artistItem.isEnabled = false
-                menu.addItem(artistItem)
-            }
-
-            if !friend.albumName.isEmpty {
-                let albumItem = NSMenuItem(
-                    title: "   \(isEN ? "Album" : "專輯")：\(friend.albumName)",
-                    action: nil,
-                    keyEquivalent: ""
-                )
-                albumItem.isEnabled = false
-                menu.addItem(albumItem)
-            }
-
-            menu.addItem(NSMenuItem.separator())
+    private func checkFavoriteStartNotification(config: AppConfig) {
+        guard let friend = store.favoriteFriend else {
+            lastFavoriteState = nil
+            return
+        }
+        let isPlaying = friend.isListeningNow
+        defer {
+            lastFavoriteState = (userURI: friend.userURI, isPlaying: isPlaying)
+        }
+        guard config.notifyOnFavoriteStart,
+              let previous = lastFavoriteState,
+              previous.userURI == friend.userURI,
+              !previous.isPlaying,
+              isPlaying else {
+            return
         }
 
-        menu.addItem(withTitle: isEN ? "Show / Hide Widget" : "顯示 / 隱藏小工具", action: #selector(toggleWidgetVisibility), keyEquivalent: "w")
-        menu.addItem(withTitle: isEN ? "Refresh Now" : "立即重新整理", action: #selector(refreshNow), keyEquivalent: "r")
-        let pinItem = NSMenuItem(title: isEN ? "Always on Top" : "永遠置頂", action: #selector(toggleAlwaysOnTop), keyEquivalent: "p")
-        pinItem.state = store.config.alwaysOnTop ? .on : .off
-        menu.addItem(pinItem)
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(withTitle: isEN ? "Settings…" : "設定…", action: #selector(openSettings), keyEquivalent: ",")
-        if let update = updateChecker.availableUpdate {
-            if updateChecker.isUpdating {
-                let item = NSMenuItem(
-                    title: isEN ? "Updating to v\(update.version)…" : "正在下載並更新至 v\(update.version)…",
-                    action: nil,
-                    keyEquivalent: ""
-                )
-                item.isEnabled = false
-                menu.addItem(item)
-            } else {
-                let item = NSMenuItem(
-                    title: isEN ? "Update to v\(update.version)…" : "更新至 v\(update.version)…",
-                    action: #selector(installAvailableUpdate),
-                    keyEquivalent: ""
-                )
-                item.target = self
-                menu.addItem(item)
+        let isEN = config.language == .en
+        let content = UNMutableNotificationContent()
+        content.title = isEN
+            ? "\(friend.userName) started listening"
+            : "\(friend.userName) 開始聽歌了"
+        let artistPart = friend.artistName.isEmpty ? "" : " · \(friend.artistName)"
+        content.body = "♫ \(friend.trackName)\(artistPart)"
+        content.sound = .default
+        content.userInfo = ["trackURI": friend.trackURI]
+
+        let req = UNNotificationRequest(
+            identifier: "fav-start-\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        UNUserNotificationCenter.current().add(req, withCompletionHandler: nil)
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound])
+    }
+
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        if let uri = response.notification.request.content.userInfo["trackURI"] as? String,
+           let url = URL(string: uri) {
+            DispatchQueue.main.async {
+                NSWorkspace.shared.open(url)
             }
-        } else {
-            let checkTitle = updateChecker.isChecking
-                ? (isEN ? "Checking for Updates…" : "正在檢查更新…")
-                : (isEN ? "Check for Updates… (v\(updateChecker.currentVersion))" : "檢查更新…（目前 v\(updateChecker.currentVersion)）")
-            let checkItem = NSMenuItem(title: checkTitle, action: #selector(checkForUpdatesManually), keyEquivalent: "")
-            checkItem.isEnabled = !updateChecker.isChecking && !updateChecker.isUpdating
-            menu.addItem(checkItem)
         }
-        menu.addItem(NSMenuItem.separator())
-        menu.addItem(withTitle: isEN ? "Quit Spotify Friend Activity" : "結束 Spotify 好友動態", action: #selector(quitApp), keyEquivalent: "q")
-        for item in menu.items where item.action != nil && item.target == nil {
-            item.target = self
-        }
-        statusItem.menu = menu
+        completionHandler()
     }
 
     @objc private func openFavoriteTrack() {
@@ -585,7 +603,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func applyPinState(_ pinned: Bool) {
         widgetPanel.level = pinned ? .floating : .normal
-        rebuildStatusMenu()
     }
 
     @objc private func openSettings() {
@@ -597,7 +614,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 470, height: 550),
+            contentRect: NSRect(x: 0, y: 0, width: 470, height: 610),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -613,7 +630,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 onApplyPin: { [weak self] pinned in self?.applyPinState(pinned) },
                 onApplyAppearance: { [weak self] appearance in self?.applyAppearance(appearance) },
                 onLanguageChange: { [weak self] lang in
-                    self?.rebuildStatusMenu()
                     self?.updateStatusBarCompanion()
                     self?.settingsWindow?.title = lang == .en ? "Spotify Friend Activity — Settings" : "Spotify 好友動態 — 設定"
                 },

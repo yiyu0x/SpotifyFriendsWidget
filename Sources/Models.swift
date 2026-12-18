@@ -58,6 +58,8 @@ struct FriendActivity: Identifiable, Hashable {
     let albumImageURL: String?
     let timestampMs: Int64
     var isPlayingOverride: Bool? = nil
+    var contextName: String = ""
+    var contextURI: String? = nil
 
     var isListeningNow: Bool {
         if let override = isPlayingOverride {
@@ -100,6 +102,23 @@ struct FriendActivity: Identifiable, Hashable {
             return URL(string: "spotify:track:\(trackId)")
         }
         return URL(string: trackURI)
+    }
+
+    var trackShareURL: URL? {
+        if trackURI.hasPrefix("spotify:track:") {
+            let trackId = String(trackURI.dropFirst("spotify:track:".count))
+            var comps = URLComponents()
+            comps.scheme = "https"
+            comps.host = "open.spotify.com"
+            comps.path = "/track/\(trackId)"
+            return comps.url
+        }
+        return nil
+    }
+
+    var contextOpenURL: URL? {
+        guard let uri = contextURI, !uri.isEmpty else { return nil }
+        return URL(string: uri)
     }
 
     var userInitials: String {
@@ -178,6 +197,7 @@ struct AppConfig: Codable {
     var showCompanionInMenuBar: Bool
     var favoriteOnlyMode: Bool
     var appearance: AppAppearance
+    var notifyOnFavoriteStart: Bool
 
     static let `default` = AppConfig(
         spDcCookie: "",
@@ -189,7 +209,8 @@ struct AppConfig: Codable {
         favoriteFriendURI: nil,
         showCompanionInMenuBar: true,
         favoriteOnlyMode: false,
-        appearance: .system
+        appearance: .system,
+        notifyOnFavoriteStart: true
     )
 
     init(
@@ -202,7 +223,8 @@ struct AppConfig: Codable {
         favoriteFriendURI: String? = nil,
         showCompanionInMenuBar: Bool = true,
         favoriteOnlyMode: Bool = false,
-        appearance: AppAppearance = .system
+        appearance: AppAppearance = .system,
+        notifyOnFavoriteStart: Bool = true
     ) {
         self.spDcCookie = spDcCookie
         self.refreshIntervalSeconds = refreshIntervalSeconds
@@ -214,6 +236,7 @@ struct AppConfig: Codable {
         self.showCompanionInMenuBar = showCompanionInMenuBar
         self.favoriteOnlyMode = favoriteOnlyMode
         self.appearance = appearance
+        self.notifyOnFavoriteStart = notifyOnFavoriteStart
     }
 
     init(from decoder: Decoder) throws {
@@ -228,6 +251,7 @@ struct AppConfig: Codable {
         self.showCompanionInMenuBar = try container.decodeIfPresent(Bool.self, forKey: .showCompanionInMenuBar) ?? true
         self.favoriteOnlyMode = try container.decodeIfPresent(Bool.self, forKey: .favoriteOnlyMode) ?? false
         self.appearance = try container.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
+        self.notifyOnFavoriteStart = try container.decodeIfPresent(Bool.self, forKey: .notifyOnFavoriteStart) ?? true
     }
 }
 
@@ -257,7 +281,9 @@ enum DemoData {
                 albumName: "如果可以",
                 albumImageURL: nil,
                 timestampMs: nowMs - 45_000,
-                isPlayingOverride: true
+                isPlayingOverride: true,
+                contextName: "華語深夜單曲循環",
+                contextURI: "spotify:search:華語深夜單曲循環"
             ),
             FriendActivity(
                 id: "demo-2",
@@ -270,7 +296,9 @@ enum DemoData {
                 albumName: "THE BOOK 3",
                 albumImageURL: nil,
                 timestampMs: nowMs - 110_000,
-                isPlayingOverride: true
+                isPlayingOverride: true,
+                contextName: "J-Pop Hits 2026",
+                contextURI: "spotify:search:J-Pop%20Hits"
             ),
             FriendActivity(
                 id: "demo-3",

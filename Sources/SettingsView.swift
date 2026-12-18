@@ -1,5 +1,7 @@
 import SwiftUI
 import AppKit
+import ServiceManagement
+import UserNotifications
 
 final class SettingsDraft: ObservableObject {
     @Published var cookieInput: String
@@ -8,6 +10,8 @@ final class SettingsDraft: ObservableObject {
     @Published var useDemoMode: Bool
     @Published var showCompanionInMenuBar: Bool
     @Published var favoriteOnlyMode: Bool
+    @Published var notifyOnFavoriteStart: Bool
+    @Published var launchAtLogin: Bool
     @Published var appearance: AppAppearance
     @Published var language: AppLanguage
     @Published var showCookie: Bool = false
@@ -21,6 +25,8 @@ final class SettingsDraft: ObservableObject {
         self.useDemoMode = config.useDemoMode
         self.showCompanionInMenuBar = config.showCompanionInMenuBar
         self.favoriteOnlyMode = config.favoriteOnlyMode
+        self.notifyOnFavoriteStart = config.notifyOnFavoriteStart
+        self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         self.appearance = config.appearance
         self.language = config.language
     }
@@ -196,6 +202,34 @@ struct SettingsView: View {
 
                         Divider().padding(.leading, 12)
 
+                        VStack(alignment: .leading, spacing: 4) {
+                            toggleRow(
+                                title: isEN ? "Notify when favorite starts listening" : "愛心好友開始聽歌時通知",
+                                subtitle: isEN ? "Send a macOS notification when they go from idle to playing (default: On)" : "當置頂好友從待機切換成正在聽時跳出通知（預設開啟）",
+                                isOn: $draft.notifyOnFavoriteStart
+                            )
+                            HStack {
+                                Button(isEN ? "Send Test Notification" : "發送測試通知") {
+                                    sendTestNotification()
+                                }
+                                .font(.system(size: 11))
+                                .buttonStyle(.link)
+                                Spacer()
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.bottom, 8)
+                        }
+
+                        Divider().padding(.leading, 12)
+
+                        toggleRow(
+                            title: isEN ? "Launch at Login" : "開機自動啟動",
+                            subtitle: launchAtLoginStatusText,
+                            isOn: $draft.launchAtLogin
+                        )
+
+                        Divider().padding(.leading, 12)
+
                         toggleRow(
                             title: isEN ? "Demo Mode" : "預覽模式",
                             subtitle: isEN ? "Show sample friends for testing" : "顯示範例好友資料（方便測試狀態列膠囊）",
@@ -334,6 +368,53 @@ struct SettingsView: View {
         }
     }
 
+    private var launchAtLoginStatusText: String {
+        switch SMAppService.mainApp.status {
+        case .enabled:
+            return isEN ? "Currently enabled — starts automatically at login" : "目前狀態：已開啟（登入 macOS 時自動啟動）"
+        case .requiresApproval:
+            return isEN ? "Approval required in System Settings → General → Login Items" : "需前往「系統設定 → 一般 → 登入項目」允許"
+        default:
+            return isEN ? "Currently off (default) — turn on to launch at login" : "目前狀態：已關閉（預設）"
+        }
+    }
+
+    private func sendTestNotification() {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+            DispatchQueue.main.async {
+                guard granted else {
+                    self.draft.helperMessage = self.isEN
+                        ? "Notification permission denied. Enable it in System Settings → Notifications."
+                        : "未取得通知權限，請到「系統設定 → 通知」開啟。"
+                    return
+                }
+                let friend = self.store.favoriteFriend ?? DemoData.makeFriends().first!
+                let content = UNMutableNotificationContent()
+                content.title = self.isEN
+                    ? "\(friend.userName) started listening"
+                    : "\(friend.userName) 開始聽歌了"
+                let artistPart = friend.artistName.isEmpty ? "" : " · \(friend.artistName)"
+                content.body = "♫ \(friend.trackName)\(artistPart)"
+                content.sound = .default
+                content.userInfo = ["trackURI": friend.trackURI]
+                let req = UNNotificationRequest(
+                    identifier: "test-\(UUID().uuidString)",
+                    content: content,
+                    trigger: nil
+                )
+                UNUserNotificationCenter.current().add(req) { err in
+                    DispatchQueue.main.async {
+                        if let err = err {
+                            self.draft.helperMessage = self.isEN ? "Failed: \(err.localizedDescription)" : "發送失敗：\(err.localizedDescription)"
+                        } else {
+                            self.draft.helperMessage = self.isEN ? "Test notification sent!" : "已發送測試通知！"
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func applyChanges(closeAfter: Bool) {
         let cleaned = SettingsDraft.cleanSpDc(draft.cookieInput)
         let updated = AppConfig(
@@ -346,8 +427,28 @@ struct SettingsView: View {
             favoriteFriendURI: store.config.favoriteFriendURI,
             showCompanionInMenuBar: draft.showCompanionInMenuBar,
             favoriteOnlyMode: draft.favoriteOnlyMode,
-            appearance: draft.appearance
+            appearance: draft.appearance,
+            notifyOnFavoriteStart: draft.notifyOnFavoriteStart
         )
+
+        if draft.notifyOnFavoriteStart {
+            UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        }
+
+        do {
+            if draft.launchAtLogin {
+                if SMAppService.mainApp.status != .enabled {
+                    try SMAppService.mainApp.register()
+                }
+            } else {
+                if SMAppService.mainApp.status == .enabled {
+                    try SMAppService.mainApp.unregister()
+                }
+            }
+        } catch {
+            print("Launch at Login update failed: \(error)")
+        }
+
         store.updateConfig(updated, forceRefresh: true)
         onApplyPin(draft.alwaysOnTop)
         onApplyAppearance(draft.appearance)

@@ -11,8 +11,10 @@ RESOURCES="${CONTENTS}/Resources"
 rm -rf "${APP_BUNDLE}"
 mkdir -p "${MACOS}" "${RESOURCES}"
 
-echo "Compiling ${APP_NAME}..."
+ARCH="$(uname -m)"
+echo "Compiling ${APP_NAME} (${ARCH}, min macOS 13.0)..."
 swiftc \
+    -target "${ARCH}-apple-macos13.0" \
     -swift-version 5 \
     -O \
     -framework Cocoa \
@@ -20,11 +22,14 @@ swiftc \
     -framework Combine \
     -framework CryptoKit \
     -framework WebKit \
+    -framework ServiceManagement \
+    -framework UserNotifications \
     "${SCRIPT_DIR}/Sources/Models.swift" \
     "${SCRIPT_DIR}/Sources/TOTP.swift" \
     "${SCRIPT_DIR}/Sources/SpotifyService.swift" \
     "${SCRIPT_DIR}/Sources/SpotifyLoginWindow.swift" \
     "${SCRIPT_DIR}/Sources/WidgetView.swift" \
+    "${SCRIPT_DIR}/Sources/CompanionPopoverView.swift" \
     "${SCRIPT_DIR}/Sources/SettingsView.swift" \
     "${SCRIPT_DIR}/Sources/UpdateChecker.swift" \
     "${SCRIPT_DIR}/Sources/AppDelegate.swift" \
