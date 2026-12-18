@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var loginController: SpotifyLoginWindowController?
     private var statusItem: NSStatusItem!
     private let store = SpotifyFriendsStore()
+    private let updateChecker = UpdateChecker()
     private var cancellables = Set<AnyCancellable>()
     private var imageCache: [String: NSImage] = [:]
     private var inFlightURLs = Set<String>()
@@ -39,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         setupWidgetPanel()
         setupStatusBar()
         bindStoreUpdates()
+        updateChecker.startAutomaticChecks()
         widgetPanel.orderFrontRegardless()
     }
 
@@ -51,6 +53,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.updatePanelHeightForMode(config: config)
                 self.updateStatusBarCompanion()
                 self.rebuildStatusMenu()
+            }
+            .store(in: &cancellables)
+
+        Publishers.CombineLatest(updateChecker.$availableUpdate, updateChecker.$isUpdating)
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _, _ in
+                self?.rebuildStatusMenu()
             }
             .store(in: &cancellables)
     }
@@ -504,6 +513,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(pinItem)
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle: isEN ? "Settings…" : "設定…", action: #selector(openSettings), keyEquivalent: ",")
+        if let update = updateChecker.availableUpdate {
+            if updateChecker.isUpdating {
+                let item = NSMenuItem(
+                    title: isEN ? "Updating to v\(update.version)…" : "正在下載並更新至 v\(update.version)…",
+                    action: nil,
+                    keyEquivalent: ""
+                )
+                item.isEnabled = false
+                menu.addItem(item)
+            } else {
+                let item = NSMenuItem(
+                    title: isEN ? "Update to v\(update.version)…" : "更新至 v\(update.version)…",
+                    action: #selector(installAvailableUpdate),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                menu.addItem(item)
+            }
+        } else {
+            let checkTitle = updateChecker.isChecking
+                ? (isEN ? "Checking for Updates…" : "正在檢查更新…")
+                : (isEN ? "Check for Updates… (v\(updateChecker.currentVersion))" : "檢查更新…（目前 v\(updateChecker.currentVersion)）")
+            let checkItem = NSMenuItem(title: checkTitle, action: #selector(checkForUpdatesManually), keyEquivalent: "")
+            checkItem.isEnabled = !updateChecker.isChecking && !updateChecker.isUpdating
+            menu.addItem(checkItem)
+        }
         menu.addItem(NSMenuItem.separator())
         menu.addItem(withTitle: isEN ? "Quit Spotify Friend Activity" : "結束 Spotify 好友動態", action: #selector(quitApp), keyEquivalent: "q")
         for item in menu.items where item.action != nil && item.target == nil {
@@ -516,6 +551,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let url = store.favoriteFriend?.trackOpenURL {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    @objc private func installAvailableUpdate() {
+        guard let update = updateChecker.availableUpdate else { return }
+        let isEN = store.config.language == .en
+        updateChecker.installUpdate(update, isEN: isEN)
+    }
+
+    @objc private func checkForUpdatesManually() {
+        let isEN = store.config.language == .en
+        Task { await updateChecker.checkForUpdates(userInitiated: true, isEN: isEN) }
     }
 
     @objc private func toggleWidgetVisibility() {

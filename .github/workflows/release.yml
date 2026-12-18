@@ -25,7 +25,11 @@ jobs:
       - name: Build app
         run: |
           chmod +x build.sh
-          ./build.sh
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            APP_VERSION="${GITHUB_REF_NAME#v}" ./build.sh
+          else
+            ./build.sh
+          fi
 
       - name: Package zip
         run: |
