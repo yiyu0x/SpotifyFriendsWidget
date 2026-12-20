@@ -198,6 +198,7 @@ struct AppConfig: Codable {
     var favoriteOnlyMode: Bool
     var appearance: AppAppearance
     var notifyOnFavoriteStart: Bool
+    var widgetOpacity: Double
 
     static let `default` = AppConfig(
         spDcCookie: "",
@@ -210,7 +211,8 @@ struct AppConfig: Codable {
         showCompanionInMenuBar: true,
         favoriteOnlyMode: false,
         appearance: .system,
-        notifyOnFavoriteStart: true
+        notifyOnFavoriteStart: true,
+        widgetOpacity: 1.0
     )
 
     init(
@@ -224,7 +226,8 @@ struct AppConfig: Codable {
         showCompanionInMenuBar: Bool = true,
         favoriteOnlyMode: Bool = false,
         appearance: AppAppearance = .system,
-        notifyOnFavoriteStart: Bool = true
+        notifyOnFavoriteStart: Bool = true,
+        widgetOpacity: Double = 1.0
     ) {
         self.spDcCookie = spDcCookie
         self.refreshIntervalSeconds = refreshIntervalSeconds
@@ -237,6 +240,7 @@ struct AppConfig: Codable {
         self.favoriteOnlyMode = favoriteOnlyMode
         self.appearance = appearance
         self.notifyOnFavoriteStart = notifyOnFavoriteStart
+        self.widgetOpacity = min(max(widgetOpacity, 0.25), 1.0)
     }
 
     init(from decoder: Decoder) throws {
@@ -252,6 +256,8 @@ struct AppConfig: Codable {
         self.favoriteOnlyMode = try container.decodeIfPresent(Bool.self, forKey: .favoriteOnlyMode) ?? false
         self.appearance = try container.decodeIfPresent(AppAppearance.self, forKey: .appearance) ?? .system
         self.notifyOnFavoriteStart = try container.decodeIfPresent(Bool.self, forKey: .notifyOnFavoriteStart) ?? true
+        let decodedOpacity = try container.decodeIfPresent(Double.self, forKey: .widgetOpacity) ?? 1.0
+        self.widgetOpacity = min(max(decodedOpacity, 0.25), 1.0)
     }
 }
 

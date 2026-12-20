@@ -57,6 +57,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             .sink { [weak self] _, config, _ in
                 guard let self = self else { return }
                 self.applyAppearance(config.appearance)
+                self.applyOpacity(config.widgetOpacity)
                 self.updatePanelHeightForMode(config: config)
                 self.updateStatusBarCompanion()
                 self.checkFavoriteStartNotification(config: config)
@@ -181,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
 
         self.widgetPanel = panel
         applyAppearance(store.config.appearance)
+        applyOpacity(store.config.widgetOpacity)
     }
 
     private func restoredFrame() -> NSRect {
@@ -605,6 +607,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         widgetPanel.level = pinned ? .floating : .normal
     }
 
+    private func applyOpacity(_ opacity: Double) {
+        let clamped = min(max(opacity, 0.25), 1.0)
+        widgetPanel?.alphaValue = CGFloat(clamped)
+    }
+
     @objc private func openSettings() {
         let isEN = store.config.language == .en
         if let existing = settingsWindow {
@@ -626,9 +633,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         window.contentView = NSHostingView(
             rootView: SettingsView(
                 store: store,
-                onClose: { [weak window] in window?.close() },
+                onClose: { [weak self, weak window] in
+                    if let self = self {
+                        self.applyOpacity(self.store.config.widgetOpacity)
+                    }
+                    window?.close()
+                },
                 onApplyPin: { [weak self] pinned in self?.applyPinState(pinned) },
                 onApplyAppearance: { [weak self] appearance in self?.applyAppearance(appearance) },
+                onPreviewOpacity: { [weak self] opacity in self?.applyOpacity(opacity) },
                 onLanguageChange: { [weak self] lang in
                     self?.updateStatusBarCompanion()
                     self?.settingsWindow?.title = lang == .en ? "Spotify Friend Activity — Settings" : "Spotify 好友動態 — 設定"

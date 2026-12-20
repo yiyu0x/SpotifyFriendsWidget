@@ -49,7 +49,24 @@ final class SpotifyFriendsStore: ObservableObject {
         return home.appendingPathComponent(".config/spotify-friends-widget/config.json")
     }()
 
-    private static let secretDictURL = URL(string: "https://code.thetadev.de/ThetaDev/spotify-secrets/raw/branch/main/secrets/secretDict.json")!
+    private static let secretDictURLs: [URL] = {
+        let specs: [(String, String)] = [
+            ("raw.githubusercontent.com", "/xyloflake/spot-secrets-go/refs/heads/main/secrets/secretDict.json"),
+            ("code.thetadev.de", "/ThetaDev/spotify-secrets/raw/branch/main/secrets/secretDict.json"),
+            ("git.gay", "/thereallo/totp-secrets/raw/branch/main/secrets/secretDict.json")
+        ]
+        return specs.compactMap { host, path in
+            var c = URLComponents()
+            c.scheme = "https"
+            c.host = host
+            c.path = path
+            return c.url
+        }
+    }()
+    private static let secretCacheURL: URL = {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        return home.appendingPathComponent(".config/spotify-friends-widget/secretDict.json")
+    }()
     private static let userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     init() {
@@ -338,10 +355,23 @@ final class SpotifyFriendsStore: ObservableObject {
             return best
         }
 
-        var request = URLRequest(url: Self.secretDictURL)
-        request.timeoutInterval = 10
-        if let (data, response) = try? await URLSession.shared.data(for: request),
-           let http = response as? HTTPURLResponse, http.statusCode == 200,
+        for url in Self.secretDictURLs {
+            var request = URLRequest(url: url)
+            request.timeoutInterval = 8
+            request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
+            if let (data, response) = try? await URLSession.shared.data(for: request),
+               let http = response as? HTTPURLResponse, http.statusCode == 200,
+               let dict = try? JSONDecoder().decode([String: [Int]].self, from: data),
+               let best = Self.pickLatestSecret(from: dict) {
+                cachedSecretDict = dict
+                cachedSecretFetchedAt = Date()
+                try? data.write(to: Self.secretCacheURL, options: .atomic)
+                return best
+            }
+        }
+
+        // Offline/mirror-outage fallback: reuse last cached secretDict from disk
+        if let data = try? Data(contentsOf: Self.secretCacheURL),
            let dict = try? JSONDecoder().decode([String: [Int]].self, from: data),
            let best = Self.pickLatestSecret(from: dict) {
             cachedSecretDict = dict

@@ -13,6 +13,7 @@ final class SettingsDraft: ObservableObject {
     @Published var notifyOnFavoriteStart: Bool
     @Published var launchAtLogin: Bool
     @Published var appearance: AppAppearance
+    @Published var widgetOpacity: Double
     @Published var language: AppLanguage
     @Published var showCookie: Bool = false
     @Published var showAdvanced: Bool = false
@@ -28,6 +29,7 @@ final class SettingsDraft: ObservableObject {
         self.notifyOnFavoriteStart = config.notifyOnFavoriteStart
         self.launchAtLogin = (SMAppService.mainApp.status == .enabled)
         self.appearance = config.appearance
+        self.widgetOpacity = config.widgetOpacity
         self.language = config.language
     }
 
@@ -49,6 +51,7 @@ struct SettingsView: View {
     var onClose: () -> Void
     var onApplyPin: (Bool) -> Void
     var onApplyAppearance: (AppAppearance) -> Void
+    var onPreviewOpacity: (Double) -> Void
     var onLanguageChange: (AppLanguage) -> Void
     var onOpenSpotifyLogin: (AppLanguage, @escaping (String) -> Void) -> Void
 
@@ -60,6 +63,7 @@ struct SettingsView: View {
         onClose: @escaping () -> Void,
         onApplyPin: @escaping (Bool) -> Void,
         onApplyAppearance: @escaping (AppAppearance) -> Void,
+        onPreviewOpacity: @escaping (Double) -> Void,
         onLanguageChange: @escaping (AppLanguage) -> Void,
         onOpenSpotifyLogin: @escaping (AppLanguage, @escaping (String) -> Void) -> Void
     ) {
@@ -68,6 +72,7 @@ struct SettingsView: View {
         self.onClose = onClose
         self.onApplyPin = onApplyPin
         self.onApplyAppearance = onApplyAppearance
+        self.onPreviewOpacity = onPreviewOpacity
         self.onLanguageChange = onLanguageChange
         self.onOpenSpotifyLogin = onOpenSpotifyLogin
     }
@@ -150,6 +155,25 @@ struct SettingsView: View {
 
                         Divider().padding(.leading, 12)
 
+                        HStack(spacing: 12) {
+                            Text(isEN ? "Widget Opacity" : "Widget 透明度")
+                                .font(.system(size: 12.5, weight: .medium))
+                            Spacer()
+                            Slider(value: $draft.widgetOpacity, in: 0.25...1.0, step: 0.25)
+                                .frame(width: 150)
+                                .onChange(of: draft.widgetOpacity) { newValue in
+                                    onPreviewOpacity(newValue)
+                                }
+                            Text("\(Int((draft.widgetOpacity * 100).rounded()))%")
+                                .font(.system(size: 11.5, weight: .medium, design: .monospaced))
+                                .foregroundColor(.secondary)
+                                .frame(width: 38, alignment: .trailing)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+
+                        Divider().padding(.leading, 12)
+
                         pickerRow(title: isEN ? "Language" : "介面語言") {
                             Picker("", selection: $draft.language) {
                                 ForEach(AppLanguage.allCases) { lang in
@@ -166,7 +190,7 @@ struct SettingsView: View {
                         pickerRow(title: isEN ? "Refresh Interval" : "自動更新頻率") {
                             Picker("", selection: $draft.refreshInterval) {
                                 Text(isEN ? "30s" : "30 秒").tag(30)
-                                Text(isEN ? "60s" : "60 秒").tag(60)
+                                Text(isEN ? "1 min" : "1 分鐘").tag(60)
                                 Text(isEN ? "2 min" : "2 分鐘").tag(120)
                             }
                             .labelsHidden()
@@ -290,6 +314,7 @@ struct SettingsView: View {
             HStack(spacing: 10) {
                 Spacer()
                 Button(isEN ? "Cancel" : "取消") {
+                    onPreviewOpacity(store.config.widgetOpacity)
                     onClose()
                 }
                 .keyboardShortcut(.cancelAction)
@@ -428,7 +453,8 @@ struct SettingsView: View {
             showCompanionInMenuBar: draft.showCompanionInMenuBar,
             favoriteOnlyMode: draft.favoriteOnlyMode,
             appearance: draft.appearance,
-            notifyOnFavoriteStart: draft.notifyOnFavoriteStart
+            notifyOnFavoriteStart: draft.notifyOnFavoriteStart,
+            widgetOpacity: draft.widgetOpacity
         )
 
         if draft.notifyOnFavoriteStart {
